@@ -1,3 +1,4 @@
+import { heldAttackPose, guardHandOffset } from './heldAttackPose.ts'
 import guardAttack from '../../assets/game/characters/guard/attack.png'
 import guardPreAttack from '../../assets/game/characters/guard/pre-attack.png'
 import guardRecover from '../../assets/game/characters/guard/recover.png'
@@ -75,9 +76,6 @@ export {
   GAME_WEAPON_CONFIG,
 } from '../content/weaponConstants.ts'
 import {
-  computeDaggerAttackTranslation,
-  computeDaggerSlashAngle,
-  computeSpearThrustTranslation,
   computeAttackLungeOffset,
   computeThrownWeaponAngle,
   GAME_WEAPON_CONFIG,
@@ -311,10 +309,13 @@ export class PhaserRoomView {
       } else if (isDyingEnemy) {
         renderX = enemyDeathView.x + enemyDeathView.jitterX
         renderY = enemyDeathView.y + enemyDeathView.jitterY
-      } else if (worldObject.metadata.role === 'player') {
-        const playerAttackAge = this.combatFeedback.attacks.get(worldObject.id)
-        if (playerAttackAge !== undefined) {
-          renderX += computeAttackLungeOffset(playerAttackAge, ATTACK_ANIMATION_DURATION_MS, shouldFlip)
+      } else {
+        const held = state.worldObjects.find(o => o.metadata.role === 'weapon' && displayState(o).equippedBy === worldObject.id && !displayState(o).thrown)
+        const age = this.combatFeedback.attacks.get(worldObject.id)
+        if (held) {
+          renderX += heldAttackPose(displayState(held), held.metadata.kind, age, ATTACK_ANIMATION_DURATION_MS, shouldFlip).lunge
+        } else if (worldObject.metadata.role === 'player' && age !== undefined) {
+          renderX += computeAttackLungeOffset(age, ATTACK_ANIMATION_DURATION_MS, shouldFlip)
         }
       }
 
@@ -326,54 +327,20 @@ export class PhaserRoomView {
           holderAlive = holderState.alive !== false
           const holderRendered = positionOf(holderObj.id)
           const isHolderFacingLeft = holderState.facing === 'left'
-          const holderAttackAge = holderObj.metadata.role === 'player'
-            ? this.combatFeedback.attacks.get(holderObj.id)
-            : undefined
-          const holderLunge = holderAttackAge !== undefined && holderAlive
-            ? computeAttackLungeOffset(holderAttackAge, ATTACK_ANIMATION_DURATION_MS, isHolderFacingLeft)
-            : 0
-          const holderX = (holderRendered?.x ?? (typeof holderState.x === 'number' ? holderState.x : x)) + holderLunge
+          const pose = heldAttackPose(objectState, worldObject.metadata.kind,
+            this.combatFeedback.attacks.get(holderObj.id), ATTACK_ANIMATION_DURATION_MS, isHolderFacingLeft)
+          const holderX = (holderRendered?.x ?? (typeof holderState.x === 'number' ? holderState.x : x)) + (holderAlive ? pose.lunge : 0)
           const holderY = holderRendered?.y ?? (typeof holderState.y === 'number' ? holderState.y : y)
-
-          let attackOffsetX = 0
-          if (typeof objectState.attackOffsetX === 'number') {
-            attackOffsetX = objectState.attackOffsetX
-          } else if (
-            typeof objectState.attackElapsedMs === 'number' &&
-            typeof objectState.attackDurationMs === 'number' &&
-            objectState.attackDurationMs > 0
-          ) {
-            const maxDist =
-              typeof objectState.weaponAttackDistance === 'number'
-                ? objectState.weaponAttackDistance
-                : GAME_WEAPON_CONFIG.attackDistance
-            const isSpear = worldObject.metadata.kind === 'spear'
-            const translation = isSpear
-              ? computeSpearThrustTranslation(
-                  objectState.attackElapsedMs,
-                  objectState.attackDurationMs,
-                  maxDist,
-                )
-              : computeDaggerAttackTranslation(
-                  objectState.attackElapsedMs,
-                  objectState.attackDurationMs,
-                  maxDist,
-                )
-            attackOffsetX = isHolderFacingLeft ? -translation : translation
-            if (!isSpear) {
-              weaponAttackAngle = computeDaggerSlashAngle(
-                objectState.attackElapsedMs,
-                objectState.attackDurationMs,
-                isHolderFacingLeft,
-              )
-            }
-          }
+          const hand = pose.active && (holderObj.metadata.role === 'enemy' || holderObj.metadata.role === 'guard') && holderObj.metadata.kind !== 'archer'
+            ? guardHandOffset(pose.progress, Number(holderState.displayWidth ?? 176), Number(holderState.displayHeight ?? 176), isHolderFacingLeft)
+            : { x: 0, y: 0 }
+          weaponAttackAngle = pose.angle
 
           const holdX = typeof objectState.holdOffsetX === 'number' ? objectState.holdOffsetX : GAME_WEAPON_CONFIG.holdOffsetX
           const holdY = typeof objectState.holdOffsetY === 'number' ? objectState.holdOffsetY : GAME_WEAPON_CONFIG.holdOffsetY
 
-          renderX = holderX + (isHolderFacingLeft ? -holdX : holdX) + attackOffsetX
-          renderY = holderY + holdY
+          renderX = holderX + (isHolderFacingLeft ? -holdX : holdX) + hand.x
+          renderY = holderY + holdY + hand.y
           shouldFlip = isHolderFacingLeft
         }
       }
@@ -412,6 +379,9 @@ export class PhaserRoomView {
         const moving = !isDefeatedPlayer && !isDyingEnemy && previous !== undefined && Math.hypot(x - previous.x, y - previous.y) > 0.01
         const step = moving ? [0, 1, 0, 2][Math.floor(state.simulationTick / 7) % 4] : 0
         const attackAge = this.combatFeedback.attacks.get(worldObject.id)
+        const held = state.worldObjects.find(o => o.metadata.role === 'weapon' && displayState(o).equippedBy === worldObject.id && !displayState(o).thrown)
+        const pose = held ? heldAttackPose(displayState(held), held.metadata.kind, attackAge, ATTACK_ANIMATION_DURATION_MS, shouldFlip) : undefined
+
         const isGuardOrBoss = role === 'guard' || kind === 'boss'
         const texture = isDefeatedPlayer
           ? (playerDeathView.textureKey ?? PLAYER_TEXTURE_KEY)
@@ -419,7 +389,9 @@ export class PhaserRoomView {
             ? GUARD_TEXTURE_KEY
             : isGuardOrBoss && objectState.preAttacking === true
               ? 'guard-pre-attack'
-              : isGuardOrBoss && attackAge !== undefined
+              : pose?.active
+                ? (isGuardOrBoss ? (pose.progress < 0.46 ? 'guard-attack' : 'guard-recover') : PLAYER_TEXTURE_KEY)
+                : isGuardOrBoss && !held && attackAge !== undefined
                 ? (attackAge < 110 ? 'guard-attack' : 'guard-recover')
                 : step === 0 ? (role === 'player' ? PLAYER_TEXTURE_KEY : GUARD_TEXTURE_KEY)
                 : `${role}-step-${step === 1 ? 'a' : 'b'}`
@@ -604,21 +576,33 @@ export class PhaserRoomView {
       if (attackerState.alive === false) continue
 
       const pos = positionOf(attackerId)
-      const cx = pos?.x ?? (typeof attackerState.x === 'number' ? attackerState.x : 0)
-      const cy = (pos?.y ?? (typeof attackerState.y === 'number' ? attackerState.y : 0)) + 16
+      let cx = pos?.x ?? (typeof attackerState.x === 'number' ? attackerState.x : 0)
+      let cy = (pos?.y ?? (typeof attackerState.y === 'number' ? attackerState.y : 0)) + 16
       const facingLeft = attackerState.facing === 'left'
       const dir = facingLeft ? -1 : 1
-      const progress = Math.max(0, Math.min(1, ageMs / ATTACK_ANIMATION_DURATION_MS))
-      const alpha = Math.max(0, 1 - progress)
+      let progress = Math.max(0, Math.min(1, ageMs / ATTACK_ANIMATION_DURATION_MS))
 
-      const weaponId = typeof attackerState.weaponId === 'string' ? attackerState.weaponId : null
-      const weapon = weaponId ? state.worldObjects.find((o) => o.id === weaponId) : undefined
+      const weapon = state.worldObjects.find(o => o.metadata.role === 'weapon' && displayState(o).equippedBy === attackerId && !displayState(o).thrown)
+      let bladeAngle = 0
+      if (weapon) {
+        const weaponState = displayState(weapon)
+        const pose = heldAttackPose(weaponState, weapon.metadata.kind, ageMs, ATTACK_ANIMATION_DURATION_MS, facingLeft)
+        if (!pose.active) continue
+        progress = pose.progress
+        bladeAngle = pose.angle * Math.PI / 180
+        const hand = (attacker.metadata.role === 'enemy' || attacker.metadata.role === 'guard') && attacker.metadata.kind !== 'archer'
+          ? guardHandOffset(progress, Number(attackerState.displayWidth ?? 176), Number(attackerState.displayHeight ?? 176), facingLeft)
+          : { x: 0, y: 0 }
+        cx += pose.lunge + dir * Number(weaponState.holdOffsetX ?? GAME_WEAPON_CONFIG.holdOffsetX) + hand.x
+        cy += Number(weaponState.holdOffsetY ?? GAME_WEAPON_CONFIG.holdOffsetY) - 16 + hand.y
+      }
+      const alpha = Math.max(0, 1 - progress)
       if (weapon?.metadata.kind === 'spear') {
         const streakLen = Math.round(52 * (1 - progress * 0.4))
-        const startX = cx + dir * 48
+        const startX = cx + dir * 24
         for (let px = 0; px < streakLen; px += 6) {
           const sx = Math.round((startX + dir * px) / 3) * 3
-          const sy = Math.round((cy + 8) / 3) * 3
+          const sy = Math.round(cy / 3) * 3
           this.combatParticles.fillStyle(px > streakLen - 14 ? 0xffffff : 0xa7dcc5, alpha).fillRect(sx, sy, 6, 4)
         }
         continue
@@ -629,9 +613,9 @@ export class PhaserRoomView {
       for (let i = 0; i < segments; i++) {
         const t = i / (segments - 1)
         if (t > progress * 1.45 + 0.25) continue
-        const rad = (-0.95 + t * 1.9) * dir
-        const arcX = cx + dir * 24 + Math.cos(rad) * radius * dir * 0.75
-        const arcY = cy + Math.sin(rad * dir) * radius
+        const rad = weapon ? bladeAngle - dir * (1 - t) * 0.6 : -0.95 + t * 1.9
+        const arcX = cx + (weapon ? 0 : dir * 24) + Math.cos(rad) * radius * dir * 0.75
+        const arcY = cy + Math.sin(rad) * radius * (weapon ? dir : 1)
         const sx = Math.round(arcX / 3) * 3
         const sy = Math.round(arcY / 3) * 3
         const size = i >= 2 && i <= 4 ? 6 : 4

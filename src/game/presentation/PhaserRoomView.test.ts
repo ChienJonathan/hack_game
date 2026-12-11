@@ -462,7 +462,7 @@ describe('PhaserRoomView', () => {
     expect(daggerImage.flipX).toBe(true)
   })
 
-  it('translates dagger position during attack animation based on facing direction', () => {
+  it.each(['dagger', 'spear'])('keeps the attacking %s attached to the hand when mirrored', (kind) => {
     const view = new PhaserRoomView()
     const { mockScene, images } = createMockScene()
     const worldState = createInitialWorldState()
@@ -486,33 +486,25 @@ describe('PhaserRoomView', () => {
     daggerState.holdOffsetX = 44
     daggerState.holdOffsetY = 38
 
-    // Explicit attack translation when facing right: +30px thrust
+    dagger.metadata.kind = kind
+    // Simulation offsets must not bypass rotation or detach the grip from the body.
     daggerState.attackOffsetX = 30
-    view.update(worldState)
-    expect(daggerImage.x).toBe(474) // 400 + 44 + 30
-    expect(daggerImage.y).toBe(338)
-
-    // Explicit attack translation when facing left: -30px thrust
-    playerState.facing = 'left'
-    daggerState.attackOffsetX = -30
-    view.update(worldState)
-    expect(daggerImage.x).toBe(326) // 400 - 44 - 30
-    expect(daggerImage.y).toBe(338)
-
-    // Dynamic computation from attackElapsedMs at peak (100ms / 200ms)
-    delete daggerState.attackOffsetX
     daggerState.attackDurationMs = DAGGER_ATTACK_DURATION_MS
-    daggerState.attackElapsedMs = DAGGER_ATTACK_DURATION_MS / 2 // peak: +30px translation
-
-    playerState.facing = 'right'
+    daggerState.attackElapsedMs = DAGGER_ATTACK_DURATION_MS / 2
+    const playerImage = images[worldState.worldObjects.indexOf(player)]
     view.update(worldState)
-    expect(daggerImage.x).toBe(474)
-    expect(daggerImage.angle).not.toBe(0)
+    expect(daggerImage.x - playerImage.x).toBe(44)
+    expect(daggerImage.y).toBe(338)
+    if (kind === 'spear') expect(daggerImage.angle).toBe(0)
+    else expect(daggerImage.angle).not.toBe(0)
+    const rightAngle = daggerImage.angle
+    const rightX = daggerImage.x
 
     playerState.facing = 'left'
     view.update(worldState)
-    expect(daggerImage.x).toBe(326)
-    expect(daggerImage.angle).not.toBe(0)
+    expect(daggerImage.x - playerImage.x).toBe(-44)
+    expect(daggerImage.x).toBeCloseTo(800 - rightX)
+    expect(daggerImage.angle).toBeCloseTo(-rightAngle)
 
     // After animation completes, returns to resting position
     daggerState.attackElapsedMs = DAGGER_ATTACK_DURATION_MS
